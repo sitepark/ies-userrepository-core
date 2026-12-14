@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -25,6 +26,8 @@ import com.sitepark.ies.userrepository.core.domain.entity.GenderType;
 import com.sitepark.ies.userrepository.core.domain.entity.User;
 import com.sitepark.ies.userrepository.core.domain.entity.role.Ref;
 import com.sitepark.ies.userrepository.core.domain.exception.FinishUserRegistrationException;
+import com.sitepark.ies.userrepository.core.domain.exception.PasswordRejectedException;
+import com.sitepark.ies.userrepository.core.port.PasswordRulesChecker;
 import com.sitepark.ies.userrepository.core.usecase.CreateUser;
 import java.time.Instant;
 import java.util.List;
@@ -39,6 +42,7 @@ class FinishUserRegistrationUseCaseTest {
   private CodeVerificationService codeVerificationService;
   private CreateUser createUser;
   private EmailService emailService;
+  private PasswordRulesChecker passwordRulesChecker;
 
   private FinishUserRegistrationUseCase useCase;
 
@@ -47,17 +51,101 @@ class FinishUserRegistrationUseCaseTest {
     this.codeVerificationService = mock();
     this.createUser = mock();
     this.emailService = mock();
+    this.passwordRulesChecker = mock();
+    when(this.passwordRulesChecker.findViolations(any(), any())).thenReturn(List.of());
 
     this.useCase =
         new FinishUserRegistrationUseCase(
-            this.codeVerificationService, this.createUser, this.emailService);
+            this.codeVerificationService,
+            this.createUser,
+            this.emailService,
+            this.passwordRulesChecker);
+  }
+
+  @Test
+  void testChecksPasswordAgainstRulesWithEmailAsLogin() {
+
+    CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
+        .thenReturn(challenge);
+    when(this.createUser.createUser(any(User.class))).thenReturn("456");
+
+    this.useCase.finishUserRegistration(createTestRequest("secret123"));
+
+    verify(this.passwordRulesChecker).findViolations("secret123", "test@example.com");
+  }
+
+  @Test
+  void testThrowsPasswordRejectedExceptionWithViolations() {
+
+    CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
+        .thenReturn(challenge);
+    when(this.passwordRulesChecker.findViolations("short", "test@example.com"))
+        .thenReturn(List.of("TOO_SHORT", "TOO_FEW_DIGITS"));
+
+    PasswordRejectedException e =
+        assertThrows(
+            PasswordRejectedException.class,
+            () -> this.useCase.finishUserRegistration(createTestRequest("short")));
+
+    assertEquals(
+        List.of("TOO_SHORT", "TOO_FEW_DIGITS"),
+        e.getViolations(),
+        "Exception should contain every violation");
+  }
+
+  @Test
+  void testRejectedPasswordDoesNotFinishChallenge() {
+
+    CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
+        .thenReturn(challenge);
+    when(this.passwordRulesChecker.findViolations("short", "test@example.com"))
+        .thenReturn(List.of("TOO_SHORT"));
+
+    assertThrows(
+        PasswordRejectedException.class,
+        () -> this.useCase.finishUserRegistration(createTestRequest("short")));
+
+    verify(this.codeVerificationService, never()).finishChallenge(any(), any(Integer.class));
+  }
+
+  @Test
+  void testRejectedPasswordDoesNotCreateUser() {
+
+    CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
+        .thenReturn(challenge);
+    when(this.passwordRulesChecker.findViolations("short", "test@example.com"))
+        .thenReturn(List.of("TOO_SHORT"));
+
+    assertThrows(
+        PasswordRejectedException.class,
+        () -> this.useCase.finishUserRegistration(createTestRequest("short")));
+
+    verify(this.createUser, never()).createUser(any(User.class));
+  }
+
+  @Test
+  void testWrongCodeDoesNotCheckPasswordOrCreateUser() {
+
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
+        .thenThrow(new CodeVerificationFailedException("wrong code"));
+
+    assertThrows(
+        CodeVerificationFailedException.class,
+        () -> this.useCase.finishUserRegistration(createTestRequest("secret123")));
+
+    verify(this.passwordRulesChecker, never()).findViolations(any(), any());
+    verify(this.createUser, never()).createUser(any(User.class));
   }
 
   @Test
   void testReturnsResultWithEmailFromPayload() {
 
     CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
-    when(this.codeVerificationService.finishChallenge("challenge-123", 123456))
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
         .thenReturn(challenge);
 
     when(this.createUser.createUser(any(User.class))).thenReturn("456");
@@ -86,7 +174,7 @@ class FinishUserRegistrationUseCaseTest {
   void testReturnsResultWithUserIdFromCreateUser() {
 
     CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
-    when(this.codeVerificationService.finishChallenge("challenge-123", 123456))
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
         .thenReturn(challenge);
 
     when(this.createUser.createUser(any(User.class))).thenReturn("789");
@@ -113,7 +201,7 @@ class FinishUserRegistrationUseCaseTest {
   void testCallsFinishChallengeWithRequestParameters() {
 
     CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
-    when(this.codeVerificationService.finishChallenge("challenge-123", 123456))
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
         .thenReturn(challenge);
 
     when(this.createUser.createUser(any(User.class))).thenReturn("456");
@@ -139,7 +227,7 @@ class FinishUserRegistrationUseCaseTest {
   void testCreatesUserWithEmailFromPayload() {
 
     CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
-    when(this.codeVerificationService.finishChallenge("challenge-123", 123456))
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
         .thenReturn(challenge);
 
     when(this.createUser.createUser(any(User.class))).thenReturn("456");
@@ -171,7 +259,7 @@ class FinishUserRegistrationUseCaseTest {
   void testCreatesUserWithFirstNameFromRequest() {
 
     CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
-    when(this.codeVerificationService.finishChallenge("challenge-123", 123456))
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
         .thenReturn(challenge);
 
     when(this.createUser.createUser(any(User.class))).thenReturn("456");
@@ -201,7 +289,7 @@ class FinishUserRegistrationUseCaseTest {
   void testCreatesUserWithLastNameFromRequest() {
 
     CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
-    when(this.codeVerificationService.finishChallenge("challenge-123", 123456))
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
         .thenReturn(challenge);
 
     when(this.createUser.createUser(any(User.class))).thenReturn("456");
@@ -231,7 +319,7 @@ class FinishUserRegistrationUseCaseTest {
   void testCreatesUserWithGenderFromRequest() {
 
     CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
-    when(this.codeVerificationService.finishChallenge("challenge-123", 123456))
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
         .thenReturn(challenge);
 
     when(this.createUser.createUser(any(User.class))).thenReturn("456");
@@ -258,7 +346,7 @@ class FinishUserRegistrationUseCaseTest {
   void testCreatesUserWithDefaultGenderWhenNotProvided() {
 
     CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
-    when(this.codeVerificationService.finishChallenge("challenge-123", 123456))
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
         .thenReturn(challenge);
 
     when(this.createUser.createUser(any(User.class))).thenReturn("456");
@@ -285,7 +373,7 @@ class FinishUserRegistrationUseCaseTest {
   void testCreatesUserWithPasswordFromRequest() {
 
     CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
-    when(this.codeVerificationService.finishChallenge("challenge-123", 123456))
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
         .thenReturn(challenge);
 
     when(this.createUser.createUser(any(User.class))).thenReturn("456");
@@ -316,7 +404,7 @@ class FinishUserRegistrationUseCaseTest {
   void testCreatesUserWithRoleFromIdIdentifier() {
 
     CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
-    when(this.codeVerificationService.finishChallenge("challenge-123", 123456))
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
         .thenReturn(challenge);
 
     when(this.createUser.createUser(any(User.class))).thenReturn("456");
@@ -350,7 +438,7 @@ class FinishUserRegistrationUseCaseTest {
   void testCreatesUserWithRoleFromAnchorIdentifier() {
 
     CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
-    when(this.codeVerificationService.finishChallenge("challenge-123", 123456))
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
         .thenReturn(challenge);
 
     when(this.createUser.createUser(any(User.class))).thenReturn("456");
@@ -388,7 +476,7 @@ class FinishUserRegistrationUseCaseTest {
   void testSendsConfirmationEmail() throws EmailSendException {
 
     CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
-    when(this.codeVerificationService.finishChallenge("challenge-123", 123456))
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
         .thenReturn(challenge);
 
     when(this.createUser.createUser(any(User.class))).thenReturn("456");
@@ -422,7 +510,7 @@ class FinishUserRegistrationUseCaseTest {
             Instant.parse("2025-01-01T10:00:00Z"),
             Instant.parse("2025-01-01T11:00:00Z"),
             0);
-    when(this.codeVerificationService.finishChallenge("challenge-123", 123456))
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
         .thenReturn(challenge);
 
     // Using EMAIL_PARAMETERS constant
@@ -448,7 +536,7 @@ class FinishUserRegistrationUseCaseTest {
   void testThrowsFinishUserRegistrationExceptionWhenEmailSendFails() throws EmailSendException {
 
     CodeVerificationChallenge challenge = createTestChallenge("test@example.com");
-    when(this.codeVerificationService.finishChallenge("challenge-123", 123456))
+    when(this.codeVerificationService.verifyChallenge("challenge-123", 123456))
         .thenReturn(challenge);
 
     when(this.createUser.createUser(any(User.class))).thenReturn("456");
@@ -474,6 +562,18 @@ class FinishUserRegistrationUseCaseTest {
         () -> this.useCase.finishUserRegistration(request),
         "Should throw FinishUserRegistrationException when email sending fails to notify caller of"
             + " the error");
+  }
+
+  private static FinishUserRegistrationRequest createTestRequest(String password) {
+    return new FinishUserRegistrationRequest(
+        "challenge-123",
+        123456,
+        "Max",
+        "Mustermann",
+        GenderType.MALE,
+        password,
+        List.of(),
+        EMAIL_PARAMETERS);
   }
 
   private static ExternalEmailParameters createTestEmailParameters() {
