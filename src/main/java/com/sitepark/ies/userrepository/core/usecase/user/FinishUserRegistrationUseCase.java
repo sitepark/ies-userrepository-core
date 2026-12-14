@@ -17,6 +17,8 @@ import com.sitepark.ies.userrepository.core.domain.entity.Role;
 import com.sitepark.ies.userrepository.core.domain.entity.User;
 import com.sitepark.ies.userrepository.core.domain.entity.role.Ref;
 import com.sitepark.ies.userrepository.core.domain.exception.FinishUserRegistrationException;
+import com.sitepark.ies.userrepository.core.domain.exception.PasswordRejectedException;
+import com.sitepark.ies.userrepository.core.port.PasswordRulesChecker;
 import com.sitepark.ies.userrepository.core.usecase.CreateUser;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import jakarta.inject.Inject;
@@ -35,25 +37,49 @@ public final class FinishUserRegistrationUseCase {
 
   private final EmailService emailService;
 
+  private final PasswordRulesChecker passwordRulesChecker;
+
   @Inject
   FinishUserRegistrationUseCase(
       CodeVerificationService codeVerificationService,
       CreateUser createUser,
-      EmailService emailService) {
+      EmailService emailService,
+      PasswordRulesChecker passwordRulesChecker) {
     this.codeVerificationService = codeVerificationService;
     this.createUser = createUser;
     this.emailService = emailService;
+    this.passwordRulesChecker = passwordRulesChecker;
   }
 
+  /**
+   * Creates the user of a registration if the code is correct and the password follows the
+   * password rules.
+   *
+   * <p>The code is checked first, without using it up. A rejected password keeps the code valid,
+   * so the user can try another password.
+   *
+   * @throws CodeVerificationFailedException if the code is wrong or the challenge cannot be
+   *     finished
+   * @throws PasswordRejectedException if the password breaks password rules
+   * @throws FinishUserRegistrationException if the confirmation e-mail cannot be sent
+   */
   public FinishUserRegistrationResult finishUserRegistration(
       FinishUserRegistrationRequest request) {
 
     CodeVerificationChallenge challenge =
-        this.codeVerificationService.finishChallenge(request.challengeId(), request.code());
+        this.codeVerificationService.verifyChallenge(request.challengeId(), request.code());
 
     if (!(challenge.payload() instanceof UserRegistrationPayload(String email))) {
       throw new CodeVerificationFailedException("Payload is not UserRegistrationPayload");
     }
+
+    // checked before finishChallenge, so a rejected password doesn't use up the code
+    List<String> violations = this.passwordRulesChecker.findViolations(request.password(), email);
+    if (!violations.isEmpty()) {
+      throw new PasswordRejectedException(violations);
+    }
+
+    this.codeVerificationService.finishChallenge(request.challengeId(), request.code());
 
     List<Role> roles = request.roleIdentifiers().stream().map(this::toRole).toList();
 
