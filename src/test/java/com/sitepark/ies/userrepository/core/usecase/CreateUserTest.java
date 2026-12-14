@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -18,13 +19,16 @@ import com.sitepark.ies.userrepository.core.domain.entity.role.UserLevelRoles;
 import com.sitepark.ies.userrepository.core.domain.exception.AccessDeniedException;
 import com.sitepark.ies.userrepository.core.domain.exception.AnchorAlreadyExistsException;
 import com.sitepark.ies.userrepository.core.domain.exception.LoginAlreadyExistsException;
+import com.sitepark.ies.userrepository.core.domain.exception.PasswordRejectedException;
 import com.sitepark.ies.userrepository.core.domain.service.AccessControl;
 import com.sitepark.ies.userrepository.core.port.ExtensionsNotifier;
 import com.sitepark.ies.userrepository.core.port.IdGenerator;
 import com.sitepark.ies.userrepository.core.port.PasswordHasher;
+import com.sitepark.ies.userrepository.core.port.PasswordRulesChecker;
 import com.sitepark.ies.userrepository.core.port.RoleAssigner;
 import com.sitepark.ies.userrepository.core.port.UserRepository;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -43,7 +47,8 @@ class CreateUserTest {
     User user = User.builder().login("test").build();
 
     var createUserUseCase =
-        new CreateUser(repository, null, accessControl, null, extensionsNotifier, passwordHasher);
+        new CreateUser(
+            repository, null, accessControl, null, extensionsNotifier, passwordHasher, null);
     assertThrows(
         AccessDeniedException.class,
         () -> {
@@ -58,7 +63,7 @@ class CreateUserTest {
 
     User user = User.builder().id("123").login("test").build();
 
-    var createUserUseCase = new CreateUser(null, null, null, null, null, null);
+    var createUserUseCase = new CreateUser(null, null, null, null, null, null, null);
     assertThrows(
         IllegalArgumentException.class,
         () -> {
@@ -83,7 +88,13 @@ class CreateUserTest {
 
     var createUserUseCase =
         new CreateUser(
-            repository, roleAssigner, accessControl, null, extensionsNotifier, passwordHasher);
+            repository,
+            roleAssigner,
+            accessControl,
+            null,
+            extensionsNotifier,
+            passwordHasher,
+            null);
 
     AnchorAlreadyExistsException e =
         assertThrows(
@@ -108,6 +119,7 @@ class CreateUserTest {
     when(idGenerator.generate()).thenReturn("123");
     ExtensionsNotifier extensionsNotifier = mock();
     PasswordHasher passwordHasher = mock(PasswordHasher.class);
+    PasswordRulesChecker passwordRulesChecker = mock();
 
     UserRepository repository = mock();
     when(repository.resolveLogin(anyString())).thenReturn(Optional.empty());
@@ -122,7 +134,8 @@ class CreateUserTest {
             accessControl,
             idGenerator,
             extensionsNotifier,
-            passwordHasher);
+            passwordHasher,
+            passwordRulesChecker);
 
     createUserUseCase.createUser(user);
 
@@ -146,6 +159,7 @@ class CreateUserTest {
     when(idGenerator.generate()).thenReturn("123");
     ExtensionsNotifier extensionsNotifier = mock();
     PasswordHasher passwordHasher = mock(PasswordHasher.class);
+    PasswordRulesChecker passwordRulesChecker = mock();
 
     UserRepository repository = mock();
     when(repository.resolveAnchor(any())).thenReturn(Optional.empty());
@@ -161,7 +175,8 @@ class CreateUserTest {
             accessControl,
             idGenerator,
             extensionsNotifier,
-            passwordHasher);
+            passwordHasher,
+            passwordRulesChecker);
 
     createUserUseCase.createUser(user);
 
@@ -181,6 +196,7 @@ class CreateUserTest {
     when(idGenerator.generate()).thenReturn("123");
     ExtensionsNotifier extensionsNotifier = mock();
     PasswordHasher passwordHasher = mock(PasswordHasher.class);
+    PasswordRulesChecker passwordRulesChecker = mock();
 
     UserRepository repository = mock();
     when(repository.resolveAnchor(any())).thenReturn(Optional.empty());
@@ -197,11 +213,107 @@ class CreateUserTest {
             accessControl,
             idGenerator,
             extensionsNotifier,
-            passwordHasher);
+            passwordHasher,
+            passwordRulesChecker);
 
     createUserUseCase.createUser(user);
 
     verify(passwordHasher).hash("text");
+  }
+
+  @Test
+  void testCreateWithPasswordChecksPasswordRules() {
+
+    AccessControl accessControl = mock();
+    when(accessControl.isUserCreateable()).thenReturn(true);
+    when(accessControl.isAllowedAssignRoleToUser(any())).thenReturn(true);
+    IdGenerator idGenerator = mock();
+    when(idGenerator.generate()).thenReturn("123");
+    PasswordRulesChecker passwordRulesChecker = mock();
+    when(passwordRulesChecker.findViolations("text", "test")).thenReturn(List.of());
+
+    UserRepository repository = mock();
+    when(repository.resolveLogin(anyString())).thenReturn(Optional.empty());
+
+    User user =
+        User.builder().login("test").password(Password.builder().clearText("text").build()).build();
+
+    new CreateUser(
+            repository,
+            mock(),
+            accessControl,
+            idGenerator,
+            mock(),
+            mock(PasswordHasher.class),
+            passwordRulesChecker)
+        .createUser(user);
+
+    verify(passwordRulesChecker).findViolations("text", "test");
+  }
+
+  @Test
+  @SuppressWarnings("PMD.JUnitTestContainsTooManyAsserts")
+  void testCreateWithRejectedPassword() {
+
+    AccessControl accessControl = mock();
+    when(accessControl.isUserCreateable()).thenReturn(true);
+    when(accessControl.isAllowedAssignRoleToUser(any())).thenReturn(true);
+    PasswordHasher passwordHasher = mock(PasswordHasher.class);
+    PasswordRulesChecker passwordRulesChecker = mock();
+    when(passwordRulesChecker.findViolations("text", "test"))
+        .thenReturn(List.of("TOO_SHORT", "TOO_FEW_DIGITS"));
+
+    UserRepository repository = mock();
+    when(repository.resolveLogin(anyString())).thenReturn(Optional.empty());
+
+    User user =
+        User.builder().login("test").password(Password.builder().clearText("text").build()).build();
+
+    var createUserUseCase =
+        new CreateUser(
+            repository,
+            mock(),
+            accessControl,
+            mock(),
+            mock(),
+            passwordHasher,
+            passwordRulesChecker);
+
+    PasswordRejectedException e =
+        assertThrows(PasswordRejectedException.class, () -> createUserUseCase.createUser(user));
+
+    assertEquals(
+        List.of("TOO_SHORT", "TOO_FEW_DIGITS"), e.getViolations(), "unexpected violations");
+    verify(passwordHasher, never()).hash(anyString());
+    verify(repository, never()).create(any());
+  }
+
+  @Test
+  void testCreateWithoutPasswordSkipsPasswordRules() {
+
+    AccessControl accessControl = mock();
+    when(accessControl.isUserCreateable()).thenReturn(true);
+    when(accessControl.isAllowedAssignRoleToUser(any())).thenReturn(true);
+    IdGenerator idGenerator = mock();
+    when(idGenerator.generate()).thenReturn("123");
+    PasswordRulesChecker passwordRulesChecker = mock();
+
+    UserRepository repository = mock();
+    when(repository.resolveLogin(anyString())).thenReturn(Optional.empty());
+
+    User user = User.builder().login("test").build();
+
+    new CreateUser(
+            repository,
+            mock(),
+            accessControl,
+            idGenerator,
+            mock(),
+            mock(PasswordHasher.class),
+            passwordRulesChecker)
+        .createUser(user);
+
+    verify(passwordRulesChecker, never()).findViolations(any(), any());
   }
 
   @Test
@@ -215,6 +327,7 @@ class CreateUserTest {
     when(idGenerator.generate()).thenReturn("123");
     ExtensionsNotifier extensionsNotifier = mock();
     PasswordHasher passwordHasher = mock(PasswordHasher.class);
+    PasswordRulesChecker passwordRulesChecker = mock();
 
     UserRepository repository = mock();
     when(repository.resolveLogin(anyString())).thenReturn(Optional.of("345"));
@@ -229,7 +342,8 @@ class CreateUserTest {
             accessControl,
             idGenerator,
             extensionsNotifier,
-            passwordHasher);
+            passwordHasher,
+            passwordRulesChecker);
 
     LoginAlreadyExistsException e =
         assertThrows(
