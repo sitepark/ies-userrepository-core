@@ -6,10 +6,12 @@ import com.sitepark.ies.userrepository.core.domain.entity.User;
 import com.sitepark.ies.userrepository.core.domain.exception.AccessDeniedException;
 import com.sitepark.ies.userrepository.core.domain.exception.AnchorAlreadyExistsException;
 import com.sitepark.ies.userrepository.core.domain.exception.LoginAlreadyExistsException;
+import com.sitepark.ies.userrepository.core.domain.exception.PasswordRejectedException;
 import com.sitepark.ies.userrepository.core.domain.service.AccessControl;
 import com.sitepark.ies.userrepository.core.port.ExtensionsNotifier;
 import com.sitepark.ies.userrepository.core.port.IdGenerator;
 import com.sitepark.ies.userrepository.core.port.PasswordHasher;
+import com.sitepark.ies.userrepository.core.port.PasswordRulesChecker;
 import com.sitepark.ies.userrepository.core.port.RoleAssigner;
 import com.sitepark.ies.userrepository.core.port.UserRepository;
 import jakarta.inject.Inject;
@@ -33,6 +35,8 @@ public final class CreateUser {
 
   private final PasswordHasher passwordHasher;
 
+  private final PasswordRulesChecker passwordRulesChecker;
+
   private static final Logger LOGGER = LogManager.getLogger();
 
   @Inject
@@ -42,15 +46,26 @@ public final class CreateUser {
       AccessControl accessControl,
       IdGenerator idGenerator,
       ExtensionsNotifier extensionsNotifier,
-      PasswordHasher passwordHasher) {
+      PasswordHasher passwordHasher,
+      PasswordRulesChecker passwordRulesChecker) {
     this.repository = repository;
     this.roleAssigner = roleAssigner;
     this.accessControl = accessControl;
     this.idGenerator = idGenerator;
     this.extensionsNotifier = extensionsNotifier;
     this.passwordHasher = passwordHasher;
+    this.passwordRulesChecker = passwordRulesChecker;
   }
 
+  /**
+   * Creates a user. A password given with the user must follow the password rules.
+   *
+   * @return the id of the new user
+   * @throws AccessDeniedException if the current user may not create users or assign the roles
+   * @throws AnchorAlreadyExistsException if another user has the anchor
+   * @throws LoginAlreadyExistsException if another user has the login
+   * @throws PasswordRejectedException if the password breaks password rules; no user is created
+   */
   public String createUser(User newUser) {
 
     if (newUser.getId().isPresent()) {
@@ -66,6 +81,8 @@ public final class CreateUser {
     this.validateAnchor(newUser);
 
     this.validateLogin(newUser);
+
+    this.validatePassword(newUser);
 
     Password hashedPassword = null;
     if (newUser.getPassword().isPresent()) {
@@ -111,6 +128,20 @@ public final class CreateUser {
     Optional<String> resolveLogin = this.repository.resolveLogin(newUser.getLogin());
     if (resolveLogin.isPresent()) {
       throw new LoginAlreadyExistsException(newUser.getLogin(), resolveLogin.get());
+    }
+  }
+
+  private void validatePassword(User newUser) {
+    Optional<Password> password = newUser.getPassword();
+    if (password.isEmpty()) {
+      return;
+    }
+    String clearText = password.get().getClearText();
+    List<String> violations =
+        this.passwordRulesChecker.findViolations(
+            clearText == null ? "" : clearText, newUser.getLogin());
+    if (!violations.isEmpty()) {
+      throw new PasswordRejectedException(violations);
     }
   }
 }
